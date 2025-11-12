@@ -1,0 +1,526 @@
+{
+  "name": "GTD Email Analysis Workflow",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "webhook-trigger",
+      "name": "Webhook - Email Assigned to Project",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "gtd-email-assignment",
+      "note": "Triggered from Retool when email is assigned to a project. Expects: { email_id, project_id }"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM email_archive WHERE id = {{ $json.email_id }}",
+        "additionalFields": {}
+      },
+      "id": "get-email",
+      "name": "Get Email from Database",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [450, 300],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM next_actions WHERE project_id = {{ $json.project_id }} AND closed = false",
+        "additionalFields": {}
+      },
+      "id": "get-next-actions",
+      "name": "Get Open Next Actions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [450, 450],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM waiting_for WHERE project_id = {{ $json.project_id }} AND closed = false",
+        "additionalFields": {}
+      },
+      "id": "get-waiting-for",
+      "name": "Get Open Waiting For Items",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [450, 600],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "python",
+        "pythonCode": "# Combine data from all branches\nemail_data = items[0]['json'] if items else {}\nnext_actions = items[1]['json'] if len(items) > 1 else []\nwaiting_for = items[2]['json'] if len(items) > 2 else []\n\n# Create combined output\nreturn [{\n  'json': {\n    'email': email_data,\n    'next_actions': next_actions,\n    'waiting_for': waiting_for,\n    'project_id': email_data.get('project_id')\n  }\n}]"
+      },
+      "id": "merge-data",
+      "name": "Merge Email and GTD Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [650, 400]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "python",
+        "pythonCode": "# USE THE CONTENT FROM n8n_email_parser_function.py HERE\n# This node parses the email and extracts current message\n# Copy the entire content of n8n_email_parser_function.py into this node\n\n# For template purposes, this is a placeholder\n# See n8n_email_parser_function.py for the actual code\n\nfor item in items:\n    email = item.get('json', {}).get('email', {})\n    text_content = email.get('text_content', '')\n    \n    # Use current_message if available, otherwise use full content\n    if email.get('current_message_text'):\n        item['json']['email_content_for_ai'] = email['current_message_text']\n    else:\n        item['json']['email_content_for_ai'] = text_content\n\nreturn items"
+      },
+      "id": "prepare-email-content",
+      "name": "Extract Current Email Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [850, 400],
+      "note": "Uses email parser to extract current message only, removing threaded replies"
+    },
+    {
+      "parameters": {
+        "model": "gpt-4",
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a GTD (Getting Things Done) expert assistant. Your role is to analyze emails in the context of existing next actions and waiting-for items, and determine:\n1. Which existing items should be marked as complete based on the email content\n2. What new next actions should be created\n3. What new waiting-for items should be created\n\nAlways respond in valid JSON format with the following structure:\n{\n  \"completed_next_actions\": [{\"id\": 123, \"reason\": \"...\"}],\n  \"completed_waiting_for\": [{\"id\": 456, \"reason\": \"...\"}],\n  \"new_next_actions\": [{\"description\": \"...\", \"context\": \"...\", \"priority\": \"high|medium|low\"}],\n  \"new_waiting_for\": [{\"description\": \"...\", \"waiting_for_person\": \"...\", \"reason\": \"...\"}],\n  \"summary\": \"Brief summary of the analysis\"\n}"
+            },
+            {
+              "role": "user",
+              "content": "Analyze this email and GTD items:\n\n=== EMAIL ===\nSubject: {{ $json.email.subject }}\nFrom: {{ $json.email.sender }}\nDate: {{ $json.email.date }}\n\nContent:\n{{ $json.email_content_for_ai }}\n\n=== EXISTING NEXT ACTIONS ===\n{{ JSON.stringify($json.next_actions, null, 2) }}\n\n=== EXISTING WAITING FOR ITEMS ===\n{{ JSON.stringify($json.waiting_for, null, 2) }}\n\nBased on the email content, determine which items should be completed and what new items should be created."
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.3
+        }
+      },
+      "id": "ai-analysis",
+      "name": "AI GTD Analysis",
+      "type": "n8n-nodes-base.openAi",
+      "typeVersion": 1,
+      "position": [1050, 400],
+      "credentials": {
+        "openAiApi": {
+          "id": "YOUR_OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI account"
+        }
+      },
+      "note": "Analyzes email using current message only (no thread noise) to make GTD decisions"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javascript",
+        "jsCode": "// Parse AI response\nconst aiResponse = JSON.parse(items[0].json.message.content);\n\n// Pass through for next nodes\nreturn [{\n  json: {\n    project_id: items[0].json.project_id,\n    email_id: items[0].json.email.id,\n    ai_analysis: aiResponse,\n    next_actions: items[0].json.next_actions,\n    waiting_for: items[0].json.waiting_for\n  }\n}];"
+      },
+      "id": "parse-ai-response",
+      "name": "Parse AI Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [1250, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "combineOperation": "any"
+          },
+          "conditions": [
+            {
+              "id": "has-completed",
+              "leftValue": "={{ $json.ai_analysis.completed_next_actions.length > 0 }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean"
+              }
+            }
+          ]
+        }
+      },
+      "id": "if-complete-next-actions",
+      "name": "IF: Has Completed Next Actions",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE next_actions SET closed = true, closed_date = NOW(), closed_reason = '{{ $json.reason }}' WHERE id = {{ $json.id }}",
+        "additionalFields": {}
+      },
+      "id": "update-next-actions",
+      "name": "Mark Next Actions Complete",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [1650, 250],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "combineOperation": "any"
+          },
+          "conditions": [
+            {
+              "id": "has-completed-waiting",
+              "leftValue": "={{ $json.ai_analysis.completed_waiting_for.length > 0 }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean"
+              }
+            }
+          ]
+        }
+      },
+      "id": "if-complete-waiting-for",
+      "name": "IF: Has Completed Waiting For",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 450]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE waiting_for SET closed = true, closed_date = NOW(), closed_reason = '{{ $json.reason }}' WHERE id = {{ $json.id }}",
+        "additionalFields": {}
+      },
+      "id": "update-waiting-for",
+      "name": "Mark Waiting For Complete",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [1650, 450],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "combineOperation": "any"
+          },
+          "conditions": [
+            {
+              "id": "has-new-actions",
+              "leftValue": "={{ $json.ai_analysis.new_next_actions.length > 0 }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean"
+              }
+            }
+          ]
+        }
+      },
+      "id": "if-new-next-actions",
+      "name": "IF: Has New Next Actions",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 600]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "next_actions",
+        "columns": "project_id, description, context, priority, source_email_id, created_date",
+        "additionalFields": {}
+      },
+      "id": "insert-next-actions",
+      "name": "Create New Next Actions",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [1650, 600],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "combineOperation": "any"
+          },
+          "conditions": [
+            {
+              "id": "has-new-waiting",
+              "leftValue": "={{ $json.ai_analysis.new_waiting_for.length > 0 }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean"
+              }
+            }
+          ]
+        }
+      },
+      "id": "if-new-waiting-for",
+      "name": "IF: Has New Waiting For",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 750]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "table": "waiting_for",
+        "columns": "project_id, description, waiting_for_person, reason, source_email_id, created_date",
+        "additionalFields": {}
+      },
+      "id": "insert-waiting-for",
+      "name": "Create New Waiting For Items",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 1,
+      "position": [1650, 750],
+      "credentials": {
+        "postgres": {
+          "id": "YOUR_POSTGRES_CREDENTIAL_ID",
+          "name": "PostgreSQL account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify($json.ai_analysis) }}"
+      },
+      "id": "respond-to-retool",
+      "name": "Respond to Retool",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1850, 400],
+      "note": "Return AI analysis results back to Retool for display to user"
+    }
+  ],
+  "connections": {
+    "webhook-trigger": {
+      "main": [
+        [
+          {
+            "node": "get-email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "get-next-actions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "get-waiting-for",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get-email": {
+      "main": [
+        [
+          {
+            "node": "merge-data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "get-next-actions": {
+      "main": [
+        [
+          {
+            "node": "merge-data",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "get-waiting-for": {
+      "main": [
+        [
+          {
+            "node": "merge-data",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "merge-data": {
+      "main": [
+        [
+          {
+            "node": "prepare-email-content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "prepare-email-content": {
+      "main": [
+        [
+          {
+            "node": "ai-analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ai-analysis": {
+      "main": [
+        [
+          {
+            "node": "parse-ai-response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "parse-ai-response": {
+      "main": [
+        [
+          {
+            "node": "if-complete-next-actions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "if-complete-waiting-for",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "if-new-next-actions",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "if-new-waiting-for",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "if-complete-next-actions": {
+      "main": [
+        [
+          {
+            "node": "update-next-actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "if-complete-waiting-for": {
+      "main": [
+        [
+          {
+            "node": "update-waiting-for",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "if-new-next-actions": {
+      "main": [
+        [
+          {
+            "node": "insert-next-actions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "if-new-waiting-for": {
+      "main": [
+        [
+          {
+            "node": "insert-waiting-for",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "update-next-actions": {
+      "main": [
+        [
+          {
+            "node": "respond-to-retool",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "update-waiting-for": {
+      "main": [
+        [
+          {
+            "node": "respond-to-retool",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "insert-next-actions": {
+      "main": [
+        [
+          {
+            "node": "respond-to-retool",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "insert-waiting-for": {
+      "main": [
+        [
+          {
+            "node": "respond-to-retool",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
