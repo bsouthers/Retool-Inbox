@@ -1,0 +1,577 @@
+{
+  "name": "Email to Database Combined",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "*/15 7-19 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "534ae9bf-4196-4552-a3d9-00108964ef85",
+      "name": "Schedule Weekday (15min)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -2464,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 */2 * * 0,6"
+            }
+          ]
+        }
+      },
+      "id": "f98f6497-a5aa-4752-934f-1b7144bf0674",
+      "name": "Schedule Weekend (2hr)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -2464,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "limit": 10,
+        "simple": false,
+        "filters": {
+          "readStatus": "unread"
+        },
+        "options": {
+          "downloadAttachments": true
+        }
+      },
+      "id": "d6162df3-2ba9-460f-88ae-2c4f38fe5d72",
+      "name": "Gmail Get Unread",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -2160,
+        176
+      ],
+      "webhookId": "b108ba6a-0e93-4c82-83f3-358d12a41a4a",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PQAVUGNEkzBxwm90",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalize Gmail items while preserving attachments (binary)\nconst input = $input.all();\nconst results = [];\n\nfor (const item of input) {\n  const emailData = item.json || {};\n\n  // --- Robust header normalization (array OR object) ---\n  const rawHeaders =\n    emailData.payload?.headers ??\n    emailData.headers ??\n    item.json.headers ??\n    null;\n\n  let headerPairs = [];\n  if (Array.isArray(rawHeaders)) {\n    // Already [{ name, value }]\n    headerPairs = rawHeaders\n      .filter(h => h && typeof h.name === 'string')\n      .map(h => ({ name: String(h.name), value: String(h.value ?? '') }));\n  } else if (rawHeaders && typeof rawHeaders === 'object') {\n    // Convert { Subject: \"...\", From: \"...\" } -> [{name,value}]\n    headerPairs = Object.entries(rawHeaders).map(([name, value]) => ({\n      name: String(name),\n      value: String(value ?? ''),\n    }));\n  } // else: leave empty\n\n  const headerMap = new Map(\n    headerPairs.map(h => [h.name.toLowerCase(), h.value])\n  );\n  const getHeader = (name) => headerMap.get(String(name).toLowerCase()) ?? null;\n\n  // --- Core fields ---\n  const subject   = getHeader('subject') ?? emailData.subject ?? null;\n  const sender    = getHeader('from')    ?? emailData.from    ?? null;\n  const recipient = getHeader('to')      ?? emailData.to      ?? null;\n  const cc        = getHeader('cc')      ?? emailData.cc      ?? null;\n\n  const dateIso = new Date(\n    getHeader('date') ?? emailData.date ?? Date.now()\n  ).toISOString();\n\n  // Try common places Gmail node puts body\n  const textContent =\n    emailData.text ??\n    emailData.plainText ??\n    emailData.body ??\n    null;\n\n  // Get the HTML content\n  let htmlContent = emailData.html ?? null;\n\n  // Clean up large HTML content to save memory\n  if (htmlContent) {\n    const originalSize = htmlContent.length;\n    \n    // If HTML is over 100KB, it likely has embedded images\n    if (originalSize > 100000) {\n      console.log(`Cleaning HTML content - Original size: ${(originalSize/1024).toFixed(1)}KB`);\n      \n      // Remove inline base64 images (they start with data:image/)\n      htmlContent = htmlContent.replace(/data:image\\/[^;]+;base64,[^\"'\\s]+/g, '[IMAGE REMOVED]');\n      \n      // Also remove any background images with base64 data\n      htmlContent = htmlContent.replace(/url\\([\"']?data:image\\/[^;]+;base64,[^\"')]+[\"']?\\)/g, 'url([IMAGE REMOVED])');\n      \n      const newSize = htmlContent.length;\n      console.log(`HTML cleaned - New size: ${(newSize/1024).toFixed(1)}KB - Saved: ${((originalSize-newSize)/1024).toFixed(1)}KB`);\n    }\n    \n    // Additional cleanup: Remove excessive whitespace\n    htmlContent = htmlContent.replace(/\\s+/g, ' ').trim();\n  }\n\n  results.push({\n    json: {\n      gmail_id: emailData.id ?? item.json.id ?? null,\n      message_id: emailData.messageId ?? emailData.id ?? item.json.id ?? null,\n      thread_id: emailData.threadId ?? item.json.threadId ?? null,\n      subject: subject ?? 'No Subject',\n      sender: sender ?? null,\n      recipient: recipient ? recipient.split(',')[0].trim() : null,\n      recipients: recipient ?? null,\n      cc: cc ?? null,\n      bcc: null,\n      date: dateIso,\n      date_ts: dateIso,\n      text_content: textContent,\n      html_content: htmlContent,\n      body: textContent,\n      body_clean: textContent ? String(textContent).replace(/<[^>]*>/g, '').trim() : null,\n      in_reply_to: emailData.inReplyTo ?? null,\n      uid: emailData.messageId ?? emailData.id ?? null,\n      x_original_to: null,\n      delivered_to: null,\n      snippet: emailData.snippet ?? null,\n      labels: emailData.labelIds ?? [],\n      // raw_data: emailData,  // REMOVED - This was using 7.5MB per email!\n    },\n    // ✅ keep attachments for downstream nodes\n    binary: item.binary ?? {},\n  });\n}\n\nreturn results;"
+      },
+      "id": "10ecb22d-cd79-4cd5-9e4f-2d211a30731d",
+      "name": "Normalize Email Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1920,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// FILTER ATTACHMENTS NODE - Outputs BOTH emails AND their attachments\nconst out = [];\n\nfor (const item of $input.all()) {\n  const email = item.json;\n  \n  // Get the Gmail message ID (already in RFC format from Gmail API)\n  const gmail_message_id = email.message_id || email.messageId || email.id || null;\n  \n  if (!gmail_message_id) {\n    console.error(\"WARNING: Email without message_id:\", email.subject);\n    continue;  // Skip emails without IDs\n  }\n  \n  // FIRST: Output the email itself with type marker\n  out.push({\n    json: {\n      ...email,  // Keep all email fields\n      _type: 'email',  // Mark as email for IF node\n      _attachment_count: 0  // Will update if attachments found\n    },\n    binary: {}  // No binary data for email record\n  });\n  \n  const emailIndex = out.length - 1;  // Remember where we put this email\n  \n  console.log(`Processing email: ${email.subject} with message_id: ${gmail_message_id}`);\n  \n  // Create sanitized version for filesystem use ONLY\n  const sanitizedMessageId = gmail_message_id\n    .replace(/[<>]/g, '')\n    .replace(/@/g, '_at_')\n    .replace(/[^a-zA-Z0-9_\\-\\.]/g, '_')\n    .substring(0, 50);\n  \n  // Get all binary attachments from this email\n  const binaryKeys = Object.keys(item.binary || {});\n  \n  if (binaryKeys.length === 0) {\n    console.log(`Email \"${email.subject}\" has no attachments`);\n    continue;  // Move to next email\n  }\n  \n  let attachmentCount = 0;\n  \n  for (const key of binaryKeys) {\n    const bin = item.binary[key];\n    const size = bin.fileSize || 0;\n    \n    // Skip small attachments (likely signatures/tracking pixels)\n    if (size <= 10240) {\n      console.log(`Skipping small attachment: ${bin.fileName} (${size} bytes)`);\n      continue;\n    }\n    \n    attachmentCount++;\n    const fileName = bin.fileName || `attachment_${attachmentCount}`;\n    const mimeType = bin.mimeType || 'application/octet-stream';\n    const fileExt = (fileName.split('.').pop() || '').toLowerCase();\n    \n    // Create safe filename for GCS\n    const sanitizedFileName = fileName\n      .replace(/[<>:\\\"/\\\\|?*]/g, '_')\n      .replace(/\\s+/g, '_')\n      .substring(0, 100);\n    \n    // Extract attachment metadata\n    const partId = bin.partId || bin.part_id || key;\n    const contentId = bin.contentId || bin.content_id || bin.headers?.['content-id'] || null;\n    const disposition = bin.disposition || bin.headers?.['content-disposition']?.split(';')[0] || 'attachment';\n    \n    console.log(`Adding attachment: ${fileName} from email: ${email.subject}`);\n    \n    // SECOND: Output each attachment with parent email data\n    out.push({\n      json: {\n        // Attachment type marker\n        _type: 'attachment',\n        \n        // CRITICAL: Parent email identifiers\n        message_id: gmail_message_id,\n        original_message_id: gmail_message_id,\n        gmail_id: email.id,\n        email_subject: email.subject,\n        \n        // Sanitized version for filesystem\n        sanitized_message_id: sanitizedMessageId,\n        \n        // Attachment metadata\n        original_filename: fileName,\n        filename: `${sanitizedMessageId}_${attachmentCount}_${sanitizedFileName}`,\n        mime_type: mimeType,\n        file_extension: fileExt,\n        file_size_bytes: size,\n        \n        // Email context\n        date_ts: email.date_ts || email.internalDate || Date.now(),\n        thread_id: email.threadId || email.thread_id || null,\n        \n        // For email_media_links table\n        part_id: partId,\n        content_id: contentId,\n        disposition: disposition,\n        \n        // Tracking\n        attachmentKey: key,\n        attachment_index: attachmentCount\n      },\n      binary: { \n        data: bin  // Pass the binary data forward\n      }\n    });\n  }\n  \n  // Update the email's attachment count\n  if (attachmentCount > 0) {\n    out[emailIndex].json._attachment_count = attachmentCount;\n    console.log(`Processed ${attachmentCount} attachments from email: ${email.subject}`);\n  }\n}\n\nconsole.log(`Filter Attachments: Output ${out.length} items (emails + attachments)`);\nreturn out;"
+      },
+      "id": "f957106b-1e23-4367-8694-8514d4bb24f0",
+      "name": "Filter Attachments >10KB",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1680,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "fe388c01-e227-4d60-a5e8-8fe6bca896f2",
+              "leftValue": "={{ $json._type }}",
+              "rightValue": "email",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "fc0f6e4b-8d56-4a2d-8d9d-71cb53a1c2e2",
+      "name": "If",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1440,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO email_archive (\n  message_id,\n  thread_id,\n  subject,\n  sender,\n  recipient,\n  recipients,\n  cc,\n  bcc,\n  date,\n  date_ts,\n  text_content,\n  html_content,\n  body,\n  body_clean,\n  in_reply_to,\n  uid,\n  x_original_to,\n  delivered_to\n) VALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18\n)\nON CONFLICT (message_id) DO NOTHING",
+        "options": {
+          "queryReplacement": "={{$json.message_id}},={{$json.thread_id}},={{$json.subject}},={{$json.sender}},={{$json.recipient}},={{$json.recipients}},={{$json.cc}},={{$json.bcc}},={{$json.date}},={{$json.date_ts}},={{$json.text_content}},={{$json.html_content}},={{$json.body}},={{$json.body_clean}},={{$json.in_reply_to}},={{$json.uid}},={{$json.x_original_to}},={{$json.delivered_to}}"
+        }
+      },
+      "id": "33a5dfc8-1f1a-4c45-aedb-ecbc2f80510c",
+      "name": "Insert Email to DB",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        -368,
+        -256
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "lffm2ftOE81TWQMD",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -528,
+        320
+      ],
+      "id": "bab8b189-2da7-41df-83ba-77695a99331c",
+      "name": "Process Attachments Batch"
+    },
+    {
+      "parameters": {
+        "resource": "object",
+        "operation": "create",
+        "bucketName": "csw_clickup",
+        "objectName": "=email_attachments/{{ $json.sanitized_message_id }}/{{ $json.filename }}",
+        "createBinaryPropertyName": "=data",
+        "createData": {},
+        "createQuery": {},
+        "encryptionHeaders": {},
+        "requestOptions": {}
+      },
+      "type": "n8n-nodes-base.googleCloudStorage",
+      "typeVersion": 1,
+      "position": [
+        -272,
+        192
+      ],
+      "id": "fc5e1aa3-c733-4194-812e-ec48011992e0",
+      "name": "Upload to GCS",
+      "retryOnFail": true,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "googleCloudStorageOAuth2Api": {
+          "id": "LDdohr7giRhDaz8n",
+          "name": "Google Cloud Storage account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// PREPARE MEDIA RECORD - With Merge node providing complete data\nconst items = $input.all();\n\nreturn items.map((item) => {\n  console.log(\"=== Prepare Media Record Debug ===\");\n  console.log(\"Merged item data:\", item.json);\n  \n  // Now we should have BOTH GCS data AND original attachment data\n  const message_id = item.json.message_id || \n                     item.json.original_message_id || \n                     item.json.gmail_id;\n  \n  if (!message_id) {\n    console.error(\"ERROR: No message_id found after merge!\");\n    console.log(\"Available fields:\", Object.keys(item.json));\n    throw new Error(`No message_id found for attachment: ${item.json.filename || 'unknown'}`);\n  }\n  \n  // Extract attachment metadata (preserved through merge)\n  const part_id = item.json.part_id || null;\n  let content_id = item.json.content_id || null;\n  if (typeof content_id === \"string\") {\n    content_id = content_id.replace(/^<|>$/g, \"\");\n  }\n  \n  const disposition = item.json.disposition || \"attachment\";\n  const filename = item.json.filename || item.json.original_filename || \"unknown\";\n  const fileSizeBytes = Number(item.json.file_size_bytes || item.json.size || 0);\n  \n  // GCS information from upload\n  const gcsBucket = item.json.bucket || \"csw_clickup\";\n  const gcsObjectPath = item.json.name || item.json.selfLink?.split('/').pop() || \n                        `email_attachments/${item.json.sanitized_message_id}/${filename}`;\n  const gcsPublicUrl = item.json.mediaLink || \n                       `https://storage.googleapis.com/${gcsBucket}/${gcsObjectPath}`;\n  \n  // Build the complete record\n  return {\n    json: {\n      // For media_files table\n      filename: filename,\n      original_filename: item.json.original_filename || filename,\n      media_type_id: 4,\n      media_category_id: 22,\n      file_size_bytes: fileSizeBytes,\n      mime_type: item.json.mime_type || item.json.contentType || null,\n      file_extension: item.json.file_extension || \n                      (filename.includes(\".\") ? filename.split(\".\").pop() : null),\n      gcs_bucket_name: gcsBucket,\n      gcs_object_path: gcsObjectPath,\n      gcs_public_url: gcsPublicUrl,\n      project_id: null,\n      title: item.json.original_filename || filename,\n      description: `Email attachment from message ${message_id}`,\n      is_active: true,\n      is_public: false,\n      created_by_user_id: 1,\n      \n      // CRITICAL: For email_media_links table\n      message_id: message_id,\n      part_id: part_id,\n      content_id: content_id,\n      disposition: disposition,\n      \n      // Additional context\n      thread_id: item.json.thread_id,\n      email_subject: item.json.email_subject\n    }\n  };\n});"
+      },
+      "id": "8deb2fde-2b7d-4229-9d20-76095fd5c696",
+      "name": "Prepare Media Record",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO public.media_files (\n  filename, original_filename, media_type_id, media_category_id,\n  file_size_bytes, mime_type, file_extension, gcs_bucket_name,\n  gcs_object_path, gcs_public_url, project_id, title, description,\n  is_active, is_public, created_by_user_id\n) VALUES (\n  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16\n)\nRETURNING id, filename, gcs_object_path, created_at;\n",
+        "options": {
+          "queryReplacement": "={{$json.filename}},={{$json.original_filename}},={{$json.media_type_id}},={{$json.media_category_id}},={{$json.file_size_bytes}},={{$json.mime_type}},={{$json.file_extension}},={{$json.gcs_bucket_name}},={{$json.gcs_object_path}},={{$json.gcs_public_url}},={{$json.project_id}},={{$json.title}},={{$json.description}},={{$json.is_active}},={{$json.is_public}},={{$json.created_by_user_id}}"
+        }
+      },
+      "id": "bc6b02b0-7668-4fcf-a138-94b729c71bcb",
+      "name": "Insert Media Metadata",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        560,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "lffm2ftOE81TWQMD",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1152,
+        304
+      ],
+      "id": "a7436a51-2932-4162-8eb4-afbff6d8d926",
+      "name": "Wait",
+      "webhookId": "77965015-31c3-4db7-9db2-8a3ab8c0f1aa"
+    },
+    {
+      "parameters": {
+        "operation": "markAsRead",
+        "messageId": "={{ $json.gmail_id }}"
+      },
+      "id": "01e5d979-6df9-4171-b465-dc4e55cae750",
+      "name": "Mark as Read",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        -240,
+        0
+      ],
+      "webhookId": "3683168a-5953-40a7-86be-7a13742a3c8d",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PQAVUGNEkzBxwm90",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "serac1@gmail.com",
+        "subject": "=Email Processing Error - {{ $now }}",
+        "emailType": "text",
+        "message": "=Error processing email:\n\nMessage ID: {{ $json.error?.message_id || 'Unknown' }}\nError: {{ $json.error?.message || $json.error || 'Unknown error' }}\nNode: {{ $json.error?.node || 'Unknown' }}\n\nPlease check the workflow execution for details.",
+        "options": {}
+      },
+      "id": "9ab615b7-c2c3-4e4a-a2d6-a28824a87abb",
+      "name": "Send Error Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1712,
+        -384
+      ],
+      "webhookId": "d6a6483d-fbe6-4dc2-8c41-59cd9077e7f6",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "PQAVUGNEkzBxwm90",
+          "name": "Gmail account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH email_check AS (\n  SELECT id FROM public.email_archive \n  WHERE message_id = $1\n)\nINSERT INTO public.email_media_links\n  (email_id, media_file_id, part_id, content_id, disposition)\nSELECT\n  ec.id,\n  $2,\n  NULLIF($3, ''),\n  NULLIF($4, ''),\n  COALESCE($5,'attachment')\nFROM email_check ec\nWHERE ec.id IS NOT NULL\nRETURNING *, \n  CASE \n    WHEN email_id IS NULL THEN 'ERROR: Email not found'\n    ELSE 'Success'\n  END as status;",
+        "options": {
+          "queryReplacement": "={{$item(0).$node[\"Prepare Media Record\"].json.message_id}},\n{{$json.id}},\n{{$item(0).$node[\"Prepare Media Record\"].json.part_id || null}},\n{{$item(0).$node[\"Prepare Media Record\"].json.content_id || null}},\n{{$item(0).$node[\"Prepare Media Record\"].json.disposition || 'attachment'}}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        880,
+        304
+      ],
+      "id": "3e3a6e17-1773-4cba-b5c9-12ff6487a0b1",
+      "name": "Insert email_media_links",
+      "credentials": {
+        "postgres": {
+          "id": "lffm2ftOE81TWQMD",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {
+          "clashHandling": {
+            "values": {
+              "resolveClash": "preferLast"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        48,
+        320
+      ],
+      "id": "509ca6be-0c10-4da3-a619-4f6f747568df",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -768,
+        64
+      ],
+      "id": "cd905248-ece1-4ef6-8b66-767dddacd14a",
+      "name": "Loop Over Items"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Weekday (15min)": {
+      "main": [
+        [
+          {
+            "node": "Gmail Get Unread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Schedule Weekend (2hr)": {
+      "main": [
+        [
+          {
+            "node": "Gmail Get Unread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gmail Get Unread": {
+      "main": [
+        [
+          {
+            "node": "Normalize Email Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Email Data": {
+      "main": [
+        [
+          {
+            "node": "Filter Attachments >10KB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Attachments >10KB": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Insert Email to DB",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process Attachments Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Email to DB": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Send Error Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Attachments Batch": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Upload to GCS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Upload to GCS": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Error Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Media Record": {
+      "main": [
+        [
+          {
+            "node": "Insert Media Metadata",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Media Metadata": {
+      "main": [
+        [
+          {
+            "node": "Insert email_media_links",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Error Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Process Attachments Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert email_media_links": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Prepare Media Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Mark as Read",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark as Read": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "e8f5a4a1-e002-46f5-adac-7e493fce8d1c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "baa951dc29942efb2fdb7dd28836492033988caafb74e4899f75af13014db32b"
+  },
+  "id": "dFWmBGpu6IQeR2mU",
+  "tags": []
+}
